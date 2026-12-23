@@ -1,0 +1,59 @@
+# media-cli
+
+Fast, zero-dependency CLI (and agent skill) for supplying photos, drawings, and rasterized SVGs.
+
+## Features
+
+- **`media photo <query>`** — Fast real-world photo retrieval via Wikipedia, Openverse, and Wikimedia Commons (no API keys required), plus optional Pexels, Unsplash, and `--gen` via fal.ai FLUX.1 Schnell.
+- **`media draw <prompt>`** — Fast sketch/lineart/watercolor/cartoon/diagram generation via fal.ai FLUX.1 Schnell (~1–2s).
+- **`media svg [file|-]`** — Instant local SVG → PNG rasterization via `rsvg-convert`.
+- **Built-in cache** — Caches by normalized parameter hash in `~/.cache/media-cli` (~1ms on repeat calls).
+
+## Install
+
+```sh
+git clone git@github.com:3ackson/media-cli.git
+cd media-cli
+chmod +x dist/cli.mjs
+ln -sf "$(pwd)/dist/cli.mjs" ~/.local/bin/media
+```
+
+To rebuild from TypeScript source (requires [Bun](https://bun.sh)):
+
+```sh
+npm run build
+```
+
+### Install as an Agent Skill
+
+This repo includes [SKILL.md](./SKILL.md) at the root. Symlink it into your agent skills directory:
+
+```sh
+ln -sfn "$(pwd)" ~/.gemini/skills/media
+ln -sfn "$(pwd)" ~/.claude/skills/media
+```
+
+## Usage
+
+```sh
+# Fetch a real photo (prints local file path)
+media photo "golden retriever"
+media photo "espresso machine" --source openverse -o espresso.jpg
+media photo "cyberpunk diner" --gen
+
+# Generate a drawing (requires FAL_KEY)
+media draw "cat riding a bike"
+media draw "cpu pipeline" --style lineart --fast --json
+
+# Render SVG from stdin to PNG locally (requires librsvg / rsvg-convert)
+echo '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><circle cx="100" cy="50" r="40" fill="#111"/></svg>' | media svg -o dot.png
+```
+
+## Environment Variables
+
+| Variable | Purpose |
+| :--- | :--- |
+| `FAL_KEY` | Required for `media draw` and `media photo --gen` ([fal.ai keys](https://fal.ai/dashboard/keys)) |
+| `PEXELS_API_KEY` | Optional: enables Pexels in `media photo` |
+| `UNSPLASH_ACCESS_KEY` | Optional: enables Unsplash in `media photo` |
+| `MEDIA_CACHE_DIR` | Optional: override cache directory (default `~/.cache/media-cli`) |

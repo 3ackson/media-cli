@@ -1,0 +1,336 @@
+#!/usr/bin/env node
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import {
+  CACHE_DIR,
+  cacheKey,
+  copyIfRequested,
+  downloadToFile,
+  extFromMimeOrUrl,
+  readCacheMeta,
+  writeCacheMeta,
+  type MediaResult,
+} from "./utils.ts";
+import {
+  searchOpenverse,
+  searchPexels,
+  searchUnsplash,
+  searchWikimedia,
+  searchWikipedia,
+} from "./providers/photos.ts";
+import {
+  generateFalFluxSchnell,
+  type DrawStyle,
+  type SizePreset,
+} from "./providers/fal.ts";
+import { renderSvg } from "./providers/svg.ts";
+
+const HELP = `media — fast photo retrieval, drawing generation, and SVG rendering for CLI agents
+
+Usage:
+  media photo <query> [options]     Fetch a real photo (Wikimedia/Pexels/Unsplash, or --gen via fal.ai)
+  media draw <prompt> [options]     Generate a fast drawing/illustration via fal.ai FLUX.1 Schnell
+  media svg [file|-] [options]      Render SVG (file or stdin) to PNG locally via rsvg-convert
+
+Common options:
+  -o, --out <path>        Save/copy result to a specific file path
+  --json                  Output structured JSON metadata instead of just the file path
+  --no-cache              Bypass local cache (~/.cache/media-cli)
+  --url-only              Print image URL without downloading (photo/draw)
+  -h, --help              Show this help
+
+Photo options:
+  --source <src>          auto | wikipedia | openverse | wikimedia | pexels | unsplash | gen (default: auto)
+  --gen                   Shortcut for --source gen (photorealistic FLUX.1 Schnell)
+  --width <px>            Target thumbnail width for Wikimedia (default: 1280)
+  --index <n>             Pick the Nth search result (0-based, default: 0)
+
+Draw options:
+  --style <style>         sketch | lineart | watercolor | cartoon | diagram | none (default: sketch)
+  --size <preset>         square | square_hd | landscape | portrait | wide (default: square_hd)
+  --fast                  Use 512px (square) for fastest generation
+  --seed <n>              Optional seed for reproducibility
+
+SVG options:
+  --width <px>            Output width in pixels
+  --height <px>           Output height in pixels
+  --bg <color>            Background color (e.g. white, #ffffff)
+  --format <fmt>          png | svg (default: png)
+
+Environment variables:
+  FAL_KEY                 Required for 'draw' and 'photo --gen' (fal.ai FLUX.1 Schnell)
+  PEXELS_API_KEY          Optional: enables Pexels in 'photo'
+  UNSPLASH_ACCESS_KEY     Optional: enables Unsplash in 'photo'
+  MEDIA_CACHE_DIR         Optional: override cache directory
+`;
+
+function emit(result: MediaResult, asJson: boolean): void {
+  if (asJson) {
+    console.log(JSON.stringify(result));
+  } else {
+    console.log(result.path);
+  }
+}
+
+async function cmdPhoto(rawArgs: string[]): Promise<void> {
+  const start = Date.now();
+  const { values, positionals } = parseArgs({
+    args: rawArgs,
+    allowPositionals: true,
+    options: {
+      out: { type: "string", short: "o" },
+      json: { type: "boolean", default: false },
+      "no-cache": { type: "boolean", default: false },
+      "url-only": { type: "boolean", default: false },
+      source: { type: "string", default: "auto" },
+      gen: { type: "boolean", default: false },
+      width: { type: "string", default: "1280" },
+      index: { type: "string", default: "0" },
+      size: { type: "string", default: "landscape" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  if (values.help || positionals.length === 0) {
+    console.log(HELP);
+    process.exit(positionals.length === 0 && !values.help ? 1 : 0);
+  }
+
+  const query = positionals.join(" ").trim();
+  const source = values.gen ? "gen" : (values.source ?? "auto");
+  const width = Number(values.width) || 1280;
+  const index = Number(values.index) || 0;
+  const size = (values.size ?? "landscape") as SizePreset;
+
+  const key = cacheKey({ cmd: "photo", query, source, width, index, size });
+  if (!values["no-cache"] && !values["url-only"]) {
+    const cached = readCacheMeta(key);
+    if (cached) {
+      const finalPath = copyIfRequested(cached.path, values.out);
+      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, !!values.json);
+      return;
+    }
+  }
+
+  if (source === "gen") {
+    const gen = await generateFalFluxSchnell({
+      prompt: query,
+      photo: true,
+      size,
+      format: "jpeg",
+    });
+    if (values["url-only"]) {
+      console.log(gen.url);
+      return;
+    }
+    const ext = extFromMimeOrUrl(gen.contentType, gen.url);
+    const cachePath = join(CACHE_DIR, `${key}.${ext}`);
+    await downloadToFile(gen.url, cachePath);
+    const meta = {
+      path: cachePath,
+      source: "fal:flux-schnell",
+      url: gen.url,
+      width: gen.width,
+      height: gen.height,
+    };
+    writeCacheMeta(key, meta);
+    const finalPath = copyIfRequested(cachePath, values.out);
+    emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+    return;
+  }
+
+  let candidate = null;
+  if (source === "pexels") {
+    candidate = await searchPexels(query, index);
+  } else if (source === "unsplash") {
+    candidate = await searchUnsplash(query, index);
+  } else if (source === "wikipedia") {
+    candidate = await searchWikipedia(query, width, index);
+  } else if (source === "openverse") {
+    candidate = await searchOpenverse(query, index);
+  } else if (source === "wikimedia") {
+    candidate = await searchWikimedia(query, width, index);
+  } else {
+    // auto: Pexels/Unsplash if configured -> Wikipedia -> Openverse -> Wikimedia -> fal.ai fallback
+    if (process.env.PEXELS_API_KEY) {
+      candidate = await searchPexels(query, index).catch(() => null);
+    }
+    if (!candidate && process.env.UNSPLASH_ACCESS_KEY) {
+      candidate = await searchUnsplash(query, index).catch(() => null);
+    }
+    if (!candidate) {
+      candidate = await searchWikipedia(query, width, index).catch(() => null);
+    }
+    if (!candidate) {
+      candidate = await searchOpenverse(query, index).catch(() => null);
+    }
+    if (!candidate) {
+      candidate = await searchWikimedia(query, width, index).catch(() => null);
+    }
+  }
+
+  if (!candidate) {
+    if (source === "auto" && process.env.FAL_KEY) {
+      const gen = await generateFalFluxSchnell({ prompt: query, photo: true, size, format: "jpeg" });
+      if (values["url-only"]) {
+        console.log(gen.url);
+        return;
+      }
+      const cachePath = join(CACHE_DIR, `${key}.jpg`);
+      await downloadToFile(gen.url, cachePath);
+      const meta = {
+        path: cachePath,
+        source: "fal:flux-schnell",
+        url: gen.url,
+        width: gen.width,
+        height: gen.height,
+      };
+      writeCacheMeta(key, meta);
+      const finalPath = copyIfRequested(cachePath, values.out);
+      emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+      return;
+    }
+    throw new Error(`No photo found for "${query}". Try --gen to generate one via fal.ai.`);
+  }
+
+  if (values["url-only"]) {
+    console.log(candidate.url);
+    return;
+  }
+
+  const ext = extFromMimeOrUrl(candidate.mime, candidate.url);
+  const cachePath = join(CACHE_DIR, `${key}.${ext}`);
+  await downloadToFile(candidate.url, cachePath);
+  const meta = {
+    path: cachePath,
+    source: candidate.source,
+    url: candidate.url,
+    width: candidate.width,
+    height: candidate.height,
+    attribution: candidate.attribution,
+  };
+  writeCacheMeta(key, meta);
+  const finalPath = copyIfRequested(cachePath, values.out);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+}
+
+async function cmdDraw(rawArgs: string[]): Promise<void> {
+  const start = Date.now();
+  const { values, positionals } = parseArgs({
+    args: rawArgs,
+    allowPositionals: true,
+    options: {
+      out: { type: "string", short: "o" },
+      json: { type: "boolean", default: false },
+      "no-cache": { type: "boolean", default: false },
+      "url-only": { type: "boolean", default: false },
+      style: { type: "string", default: "sketch" },
+      size: { type: "string", default: "square_hd" },
+      fast: { type: "boolean", default: false },
+      seed: { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  if (values.help || positionals.length === 0) {
+    console.log(HELP);
+    process.exit(positionals.length === 0 && !values.help ? 1 : 0);
+  }
+
+  const prompt = positionals.join(" ").trim();
+  const style = (values.style ?? "sketch") as DrawStyle;
+  const size = (values.fast ? "square" : values.size ?? "square_hd") as SizePreset;
+  const seed = values.seed !== undefined ? Number(values.seed) : undefined;
+
+  const key = cacheKey({ cmd: "draw", prompt, style, size, seed });
+  if (!values["no-cache"] && !values["url-only"]) {
+    const cached = readCacheMeta(key);
+    if (cached) {
+      const finalPath = copyIfRequested(cached.path, values.out);
+      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, !!values.json);
+      return;
+    }
+  }
+
+  const gen = await generateFalFluxSchnell({
+    prompt,
+    style,
+    size,
+    seed,
+    format: "png",
+  });
+
+  if (values["url-only"]) {
+    console.log(gen.url);
+    return;
+  }
+
+  const ext = extFromMimeOrUrl(gen.contentType, gen.url);
+  const cachePath = join(CACHE_DIR, `${key}.${ext}`);
+  await downloadToFile(gen.url, cachePath);
+  const meta = {
+    path: cachePath,
+    source: `fal:flux-schnell:${style}`,
+    url: gen.url,
+    width: gen.width,
+    height: gen.height,
+  };
+  writeCacheMeta(key, meta);
+  const finalPath = copyIfRequested(cachePath, values.out);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+}
+
+async function cmdSvg(rawArgs: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args: rawArgs,
+    allowPositionals: true,
+    options: {
+      out: { type: "string", short: "o" },
+      json: { type: "boolean", default: false },
+      width: { type: "string" },
+      height: { type: "string" },
+      bg: { type: "string" },
+      format: { type: "string", default: "png" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  if (values.help) {
+    console.log(HELP);
+    process.exit(0);
+  }
+
+  const result = renderSvg({
+    inputPath: positionals[0],
+    outPath: values.out,
+    width: values.width ? Number(values.width) : undefined,
+    height: values.height ? Number(values.height) : undefined,
+    background: values.bg,
+    format: (values.format === "svg" ? "svg" : "png"),
+  });
+  emit(result, !!values.json);
+}
+
+async function main(): Promise<void> {
+  const [subcmd, ...rest] = process.argv.slice(2);
+  if (!subcmd || subcmd === "-h" || subcmd === "--help") {
+    console.log(HELP);
+    process.exit(0);
+  }
+
+  if (subcmd === "photo") {
+    await cmdPhoto(rest);
+  } else if (subcmd === "draw") {
+    await cmdDraw(rest);
+  } else if (subcmd === "svg") {
+    await cmdSvg(rest);
+  } else {
+    console.error(`Unknown command: ${subcmd}\nRun 'media --help' for usage.`);
+    process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error(`media: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

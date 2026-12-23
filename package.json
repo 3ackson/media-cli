@@ -1,0 +1,16 @@
+{
+  "name": "media-cli",
+  "version": "0.1.0",
+  "description": "Fast CLI for agents to fetch photos, generate drawings, and render SVGs",
+  "type": "module",
+  "bin": {
+    "media": "./dist/cli.mjs"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --outfile=dist/cli.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
