@@ -36,8 +36,8 @@ ln -sfn "$(pwd)" ~/.claude/skills/media
 ## Usage
 
 ```sh
-# Fetch a real photo (prints local file path)
-media photo "golden retriever"
+# Fetch a real photo (prints local file path; add --show to render inline via chafa)
+media photo "golden retriever" --show
 media photo "espresso machine" --source openverse -o espresso.jpg
 media photo "cyberpunk diner" --gen
 

@@ -33,6 +33,8 @@ Use the `media` CLI on `$PATH` to supply images quickly. By default it prints th
 
 ## Useful Flags
 
+- `--show` — render the image inline in the terminal via `chafa` (printed to stderr so stdout stays clean)
+- `--cols <n>` — terminal width in columns for `--show` (default: `60`)
 - `-o, --out <path>` — write/copy directly to a target path
 - `--json` — print `{ path, source, url, width, height, attribution, cached, ms }`
 - `--url-only` — print remote URL without downloading (`photo` / `draw`)

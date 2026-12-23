@@ -5,6 +5,7 @@ import { join as join3 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/utils.ts
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -87,6 +88,17 @@ function extFromMimeOrUrl(mime, url) {
       return "svg";
   }
   return "jpg";
+}
+function showInTerminal(filePath, cols = 60) {
+  try {
+    const out = execFileSync("chafa", ["--size", `${cols}x${Math.round(cols * 0.5)}`, filePath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    process.stderr.write(out);
+  } catch (err) {
+    throw new Error(`Failed to render inline with chafa (install via 'brew install chafa'): ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // src/providers/photos.ts
@@ -328,7 +340,7 @@ async function generateFalFluxSchnell(opts) {
 }
 
 // src/providers/svg.ts
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 function renderSvg(opts) {
@@ -368,7 +380,7 @@ function renderSvg(opts) {
     args.push("-b", opts.background);
   args.push("-o", pngPath, svgPath);
   try {
-    execFileSync("rsvg-convert", args, { stdio: "pipe" });
+    execFileSync2("rsvg-convert", args, { stdio: "pipe" });
   } catch (err) {
     throw new Error(`Failed to rasterize SVG with rsvg-convert (install via 'brew install librsvg'): ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -393,6 +405,8 @@ Usage:
 
 Common options:
   -o, --out <path>        Save/copy result to a specific file path
+  --show                  Render image inline in the terminal via chafa (written to stderr)
+  --cols <n>              Terminal width in columns for --show (default: 60)
   --json                  Output structured JSON metadata instead of just the file path
   --no-cache              Bypass local cache (~/.cache/media-cli)
   --url-only              Print image URL without downloading (photo/draw)
@@ -422,8 +436,11 @@ Environment variables:
   UNSPLASH_ACCESS_KEY     Optional: enables Unsplash in 'photo'
   MEDIA_CACHE_DIR         Optional: override cache directory
 `;
-function emit(result, asJson) {
-  if (asJson) {
+function emit(result, opts) {
+  if (opts.show) {
+    showInTerminal(result.path, opts.cols ?? 60);
+  }
+  if (opts.json) {
     console.log(JSON.stringify(result));
   } else {
     console.log(result.path);
@@ -436,6 +453,8 @@ async function cmdPhoto(rawArgs) {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       "no-cache": { type: "boolean", default: false },
       "url-only": { type: "boolean", default: false },
@@ -456,12 +475,13 @@ async function cmdPhoto(rawArgs) {
   const width = Number(values.width) || 1280;
   const index = Number(values.index) || 0;
   const size = values.size ?? "landscape";
+  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
   const key = cacheKey({ cmd: "photo", query, source, width, index, size });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath2 = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath2, cached: true, ms: Date.now() - start }, !!values.json);
+      emit({ ...cached, path: finalPath2, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -488,7 +508,7 @@ async function cmdPhoto(rawArgs) {
     };
     writeCacheMeta(key, meta2);
     const finalPath2 = copyIfRequested(cachePath2, values.out);
-    emit({ ...meta2, path: finalPath2, cached: false, ms: Date.now() - start }, !!values.json);
+    emit({ ...meta2, path: finalPath2, cached: false, ms: Date.now() - start }, emitOpts);
     return;
   }
   let candidate = null;
@@ -537,7 +557,7 @@ async function cmdPhoto(rawArgs) {
       };
       writeCacheMeta(key, meta2);
       const finalPath2 = copyIfRequested(cachePath2, values.out);
-      emit({ ...meta2, path: finalPath2, cached: false, ms: Date.now() - start }, !!values.json);
+      emit({ ...meta2, path: finalPath2, cached: false, ms: Date.now() - start }, emitOpts);
       return;
     }
     throw new Error(`No photo found for "${query}". Try --gen to generate one via fal.ai.`);
@@ -559,7 +579,7 @@ async function cmdPhoto(rawArgs) {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 async function cmdDraw(rawArgs) {
   const start = Date.now();
@@ -568,6 +588,8 @@ async function cmdDraw(rawArgs) {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       "no-cache": { type: "boolean", default: false },
       "url-only": { type: "boolean", default: false },
@@ -586,12 +608,13 @@ async function cmdDraw(rawArgs) {
   const style = values.style ?? "sketch";
   const size = values.fast ? "square" : values.size ?? "square_hd";
   const seed = values.seed !== undefined ? Number(values.seed) : undefined;
+  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
   const key = cacheKey({ cmd: "draw", prompt, style, size, seed });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath2 = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath2, cached: true, ms: Date.now() - start }, !!values.json);
+      emit({ ...cached, path: finalPath2, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -618,7 +641,7 @@ async function cmdDraw(rawArgs) {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 async function cmdSvg(rawArgs) {
   const { values, positionals } = parseArgs({
@@ -626,6 +649,8 @@ async function cmdSvg(rawArgs) {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       width: { type: "string" },
       height: { type: "string" },
@@ -646,7 +671,7 @@ async function cmdSvg(rawArgs) {
     background: values.bg,
     format: values.format === "svg" ? "svg" : "png"
   });
-  emit(result, !!values.json);
+  emit(result, { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 });
 }
 async function main() {
   const [subcmd, ...rest] = process.argv.slice(2);

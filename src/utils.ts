@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -97,4 +98,20 @@ export function extFromMimeOrUrl(mime?: string, url?: string): string {
     if (clean.endsWith(".svg")) return "svg";
   }
   return "jpg";
+}
+
+export function showInTerminal(filePath: string, cols = 60): void {
+  try {
+    const out = execFileSync("chafa", ["--size", `${cols}x${Math.round(cols * 0.5)}`, filePath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    process.stderr.write(out);
+  } catch (err) {
+    throw new Error(
+      `Failed to render inline with chafa (install via 'brew install chafa'): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
 }

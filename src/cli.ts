@@ -8,6 +8,7 @@ import {
   downloadToFile,
   extFromMimeOrUrl,
   readCacheMeta,
+  showInTerminal,
   writeCacheMeta,
   type MediaResult,
 } from "./utils.ts";
@@ -34,6 +35,8 @@ Usage:
 
 Common options:
   -o, --out <path>        Save/copy result to a specific file path
+  --show                  Render image inline in the terminal via chafa (written to stderr)
+  --cols <n>              Terminal width in columns for --show (default: 60)
   --json                  Output structured JSON metadata instead of just the file path
   --no-cache              Bypass local cache (~/.cache/media-cli)
   --url-only              Print image URL without downloading (photo/draw)
@@ -64,8 +67,11 @@ Environment variables:
   MEDIA_CACHE_DIR         Optional: override cache directory
 `;
 
-function emit(result: MediaResult, asJson: boolean): void {
-  if (asJson) {
+function emit(result: MediaResult, opts: { json?: boolean; show?: boolean; cols?: number }): void {
+  if (opts.show) {
+    showInTerminal(result.path, opts.cols ?? 60);
+  }
+  if (opts.json) {
     console.log(JSON.stringify(result));
   } else {
     console.log(result.path);
@@ -79,6 +85,8 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       "no-cache": { type: "boolean", default: false },
       "url-only": { type: "boolean", default: false },
@@ -101,13 +109,14 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
   const width = Number(values.width) || 1280;
   const index = Number(values.index) || 0;
   const size = (values.size ?? "landscape") as SizePreset;
+  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
 
   const key = cacheKey({ cmd: "photo", query, source, width, index, size });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, !!values.json);
+      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -135,7 +144,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
     };
     writeCacheMeta(key, meta);
     const finalPath = copyIfRequested(cachePath, values.out);
-    emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+    emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
     return;
   }
 
@@ -187,7 +196,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
       };
       writeCacheMeta(key, meta);
       const finalPath = copyIfRequested(cachePath, values.out);
-      emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+      emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
       return;
     }
     throw new Error(`No photo found for "${query}". Try --gen to generate one via fal.ai.`);
@@ -211,7 +220,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 
 async function cmdDraw(rawArgs: string[]): Promise<void> {
@@ -221,6 +230,8 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       "no-cache": { type: "boolean", default: false },
       "url-only": { type: "boolean", default: false },
@@ -241,13 +252,14 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
   const style = (values.style ?? "sketch") as DrawStyle;
   const size = (values.fast ? "square" : values.size ?? "square_hd") as SizePreset;
   const seed = values.seed !== undefined ? Number(values.seed) : undefined;
+  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
 
   const key = cacheKey({ cmd: "draw", prompt, style, size, seed });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, !!values.json);
+      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -277,7 +289,7 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, !!values.json);
+  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 
 async function cmdSvg(rawArgs: string[]): Promise<void> {
@@ -286,6 +298,8 @@ async function cmdSvg(rawArgs: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      show: { type: "boolean", default: false },
+      cols: { type: "string", default: "60" },
       json: { type: "boolean", default: false },
       width: { type: "string" },
       height: { type: "string" },
@@ -308,7 +322,7 @@ async function cmdSvg(rawArgs: string[]): Promise<void> {
     background: values.bg,
     format: (values.format === "svg" ? "svg" : "png"),
   });
-  emit(result, !!values.json);
+  emit(result, { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 });
 }
 
 async function main(): Promise<void> {
