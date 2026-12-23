@@ -91,7 +91,8 @@ function extFromMimeOrUrl(mime, url) {
 }
 function showInTerminal(filePath, cols = 60) {
   try {
-    const out = execFileSync("chafa", ["--size", `${cols}x${Math.round(cols * 0.5)}`, filePath], {
+    const colors = process.env.COLORTERM === "truecolor" || process.env.COLORTERM === "24bit" ? "full" : "256";
+    const out = execFileSync("chafa", ["--colors", colors, "--size", `${cols}x${Math.round(cols * 0.5)}`, filePath], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"]
     });
