@@ -1,6 +1,6 @@
 ---
 name: "media"
-description: "Fast CLI (`media`) for supplying real photos, generated drawings/illustrations, and rasterized SVGs. Use whenever you need to fetch a photo of a real object/place/species, generate a quick sketch/illustration via fal.ai FLUX.1 Schnell, or render an SVG diagram to PNG locally."
+description: "Fast, free CLI (`media`) for supplying real photos, generated drawings/illustrations, and rasterized SVGs with zero API keys required. Use whenever you need to fetch a photo of a real object/place/species, generate a quick sketch/illustration, or render an SVG diagram to PNG locally."
 ---
 
 # Media CLI (`media`)
@@ -17,10 +17,11 @@ Use the `media` CLI on `$PATH` to supply images quickly. By default it prints th
    - Use `--source openverse` for lifestyle/scene photos, `--source wikipedia` for canonical encyclopedia subjects, or `--index 1` for an alternate result.
    - Use `--gen` to force photorealistic generation via fal.ai FLUX.1 Schnell.
 
-2. **Freeform drawings & illustrations (~1–2s, requires `FAL_KEY`):**
+2. **Freeform drawings & illustrations (free, no API key required):**
    ```sh
    media draw "<prompt>" [--style sketch|lineart|watercolor|cartoon|diagram|none] [--fast] [-o <dest>]
    ```
+   - Uses free Pollinations.ai by default (or fal.ai FLUX.1 Schnell if `FAL_KEY` is exported).
    - Defaults to `--style sketch` at `square_hd`. Add `--fast` for 512px (`square`) when speed matters most.
    - Use `--size landscape|portrait|wide|square|square_hd` to match layout needs.
 
@@ -43,4 +44,3 @@ Use the `media` CLI on `$PATH` to supply images quickly. By default it prints th
 ## Troubleshooting
 
 - If `media` is not found, ensure `~/.local/bin` is on `$PATH` or run `npm run build` in the `media-cli` repo and symlink `dist/cli.mjs` to `~/.local/bin/media`.
-- If `media draw` or `media photo --gen` fails with missing `FAL_KEY`, inform the user that `FAL_KEY` must be exported.

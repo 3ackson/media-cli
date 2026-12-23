@@ -4,8 +4,8 @@ Fast, zero-dependency CLI (and agent skill) for supplying photos, drawings, and 
 
 ## Features
 
-- **`media photo <query>`** — Fast real-world photo retrieval via Wikipedia, Openverse, and Wikimedia Commons (no API keys required), plus optional Pexels, Unsplash, and `--gen` via fal.ai FLUX.1 Schnell.
-- **`media draw <prompt>`** — Fast sketch/lineart/watercolor/cartoon/diagram generation via fal.ai FLUX.1 Schnell (~1–2s).
+- **`media photo <query>`** — Fast real-world photo retrieval via Wikipedia, Openverse, and Wikimedia Commons (no API keys required), plus optional Pexels, Unsplash, and `--gen` (free via Pollinations.ai, or fal.ai if `FAL_KEY` is set).
+- **`media draw <prompt>`** — Free sketch/lineart/watercolor/cartoon/diagram generation via Pollinations.ai (no API key required; automatically upgrades to fal.ai FLUX.1 Schnell if `FAL_KEY` is set).
 - **`media svg [file|-]`** — Instant local SVG → PNG rasterization via `rsvg-convert`.
 - **Built-in cache** — Caches by normalized parameter hash in `~/.cache/media-cli` (~1ms on repeat calls).
 
@@ -41,8 +41,8 @@ media photo "golden retriever" --show
 media photo "espresso machine" --source openverse -o espresso.jpg
 media photo "cyberpunk diner" --gen
 
-# Generate a drawing (requires FAL_KEY)
-media draw "cat riding a bike"
+# Generate a drawing (free, no API key required)
+media draw "cat riding a bike" --show
 media draw "cpu pipeline" --style lineart --fast --json
 
 # Render SVG from stdin to PNG locally (requires librsvg / rsvg-convert)
@@ -53,7 +53,7 @@ echo '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><circle c
 
 | Variable | Purpose |
 | :--- | :--- |
-| `FAL_KEY` | Required for `media draw` and `media photo --gen` ([fal.ai keys](https://fal.ai/dashboard/keys)) |
+| `FAL_KEY` | Optional: use fal.ai FLUX.1 Schnell for `media draw` and `media photo --gen` |
 | `PEXELS_API_KEY` | Optional: enables Pexels in `media photo` |
 | `UNSPLASH_ACCESS_KEY` | Optional: enables Unsplash in `media photo` |
 | `MEDIA_CACHE_DIR` | Optional: override cache directory (default `~/.cache/media-cli`) |

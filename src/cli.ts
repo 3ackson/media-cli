@@ -20,6 +20,7 @@ import {
   searchWikipedia,
 } from "./providers/photos.ts";
 import {
+  buildPollinationsUrl,
   generateFalFluxSchnell,
   type DrawStyle,
   type SizePreset,
@@ -29,8 +30,8 @@ import { renderSvg } from "./providers/svg.ts";
 const HELP = `media — fast photo retrieval, drawing generation, and SVG rendering for CLI agents
 
 Usage:
-  media photo <query> [options]     Fetch a real photo (Wikimedia/Pexels/Unsplash, or --gen via fal.ai)
-  media draw <prompt> [options]     Generate a fast drawing/illustration via fal.ai FLUX.1 Schnell
+  media photo <query> [options]     Fetch a real photo (Wikipedia/Openverse/Wikimedia, or --gen)
+  media draw <prompt> [options]     Generate a free drawing/illustration (Pollinations.ai, or fal.ai if FAL_KEY set)
   media svg [file|-] [options]      Render SVG (file or stdin) to PNG locally via rsvg-convert
 
 Common options:
@@ -52,6 +53,7 @@ Draw options:
   --style <style>         sketch | lineart | watercolor | cartoon | diagram | none (default: sketch)
   --size <preset>         square | square_hd | landscape | portrait | wide (default: square_hd)
   --fast                  Use 512px (square) for fastest generation
+  --provider <p>          auto | pollinations | fal (default: auto — free Pollinations.ai unless FAL_KEY is set)
   --seed <n>              Optional seed for reproducibility
 
 SVG options:
@@ -61,7 +63,7 @@ SVG options:
   --format <fmt>          png | svg (default: png)
 
 Environment variables:
-  FAL_KEY                 Required for 'draw' and 'photo --gen' (fal.ai FLUX.1 Schnell)
+  FAL_KEY                 Optional: use fal.ai FLUX.1 Schnell for 'draw' and 'photo --gen'
   PEXELS_API_KEY          Optional: enables Pexels in 'photo'
   UNSPLASH_ACCESS_KEY     Optional: enables Unsplash in 'photo'
   MEDIA_CACHE_DIR         Optional: override cache directory
@@ -122,12 +124,10 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
   }
 
   if (source === "gen") {
-    const gen = await generateFalFluxSchnell({
-      prompt: query,
-      photo: true,
-      size,
-      format: "jpeg",
-    });
+    const useFal = Boolean(process.env.FAL_KEY);
+    const gen = useFal
+      ? await generateFalFluxSchnell({ prompt: query, photo: true, size, format: "jpeg" })
+      : { ...buildPollinationsUrl({ prompt: query, photo: true, size }), contentType: "image/jpeg" };
     if (values["url-only"]) {
       console.log(gen.url);
       return;
@@ -137,7 +137,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
     await downloadToFile(gen.url, cachePath);
     const meta = {
       path: cachePath,
-      source: "fal:flux-schnell",
+      source: useFal ? "fal:flux-schnell" : "pollinations",
       url: gen.url,
       width: gen.width,
       height: gen.height,
@@ -238,6 +238,7 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
       style: { type: "string", default: "sketch" },
       size: { type: "string", default: "square_hd" },
       fast: { type: "boolean", default: false },
+      provider: { type: "string", default: "auto" },
       seed: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -252,9 +253,17 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
   const style = (values.style ?? "sketch") as DrawStyle;
   const size = (values.fast ? "square" : values.size ?? "square_hd") as SizePreset;
   const seed = values.seed !== undefined ? Number(values.seed) : undefined;
+  const provider =
+    values.provider === "fal"
+      ? "fal"
+      : values.provider === "pollinations"
+        ? "pollinations"
+        : process.env.FAL_KEY
+          ? "fal"
+          : "pollinations";
   const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
 
-  const key = cacheKey({ cmd: "draw", prompt, style, size, seed });
+  const key = cacheKey({ cmd: "draw", prompt, style, size, seed, provider });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
@@ -264,13 +273,10 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
     }
   }
 
-  const gen = await generateFalFluxSchnell({
-    prompt,
-    style,
-    size,
-    seed,
-    format: "png",
-  });
+  const gen =
+    provider === "fal"
+      ? await generateFalFluxSchnell({ prompt, style, size, seed, format: "png" })
+      : { ...buildPollinationsUrl({ prompt, style, size, seed }), contentType: "image/jpeg" };
 
   if (values["url-only"]) {
     console.log(gen.url);
@@ -282,7 +288,7 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
   await downloadToFile(gen.url, cachePath);
   const meta = {
     path: cachePath,
-    source: `fal:flux-schnell:${style}`,
+    source: provider === "fal" ? `fal:flux-schnell:${style}` : `pollinations:${style}`,
     url: gen.url,
     width: gen.width,
     height: gen.height,
