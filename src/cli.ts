@@ -26,16 +26,36 @@ import {
   type SizePreset,
 } from "./providers/fal.ts";
 import { renderSvg } from "./providers/svg.ts";
+import {
+  CONFIG_PATH,
+  closeViewport,
+  getViewportStatus,
+  moveViewport,
+  resolveViewportOptions,
+  showInViewport,
+  updateSavedViewportConfig,
+  type ViewportConfig,
+} from "./viewport.ts";
 
-const HELP = `media — fast photo retrieval, drawing generation, and SVG rendering for CLI agents
+const HELP = `media — fast photo retrieval, drawing generation, SVG rendering, and positioned macOS viewport
 
 Usage:
   media photo <query> [options]     Fetch a real photo (Wikipedia/Openverse/Wikimedia, or --gen)
   media draw <prompt> [options]     Generate a free drawing/illustration (Pollinations.ai, or fal.ai if FAL_KEY set)
   media svg [file|-] [options]      Render SVG (file or stdin) to PNG locally via rsvg-convert
+  media view <file> [options]       Display an existing image in the positioned macOS viewport
+  media viewport <action> [opts]    Manage viewport placement/sizing (config | move | save | status | close)
 
 Common options:
   -o, --out <path>        Save/copy result to a specific file path
+  --view, --open          Display image in the reusable, non-focus-stealing macOS viewport
+  --place <preset>        Viewport placement: top-left|top-right|bottom-left|bottom-right|left-half|right-half|top-half|bottom-half|center
+  --viewport-size <WxH>   Viewport size in px or % (e.g. 480x360, 30%x36%, auto)
+  --rect <x,y,w,h>        Explicit viewport bounds from top-left (px or %, or WxH+X+Y)
+  --margin <px>           Screen edge margin for presets (default: 16)
+  --screen <n>            Target display index (0-based)
+  --no-float              Do not keep viewport floating above other windows
+  --opacity <0.1-1.0>     Viewport window opacity (default: 1.0)
   --show                  Render image inline in the terminal via chafa (written to stderr)
   --cols <n>              Terminal width in columns for --show (default: 60)
   --json                  Output structured JSON metadata instead of just the file path
@@ -62,16 +82,65 @@ SVG options:
   --bg <color>            Background color (e.g. white, #ffffff)
   --format <fmt>          png | svg (default: png)
 
+Viewport actions ('media viewport <action>'):
+  config [opts]           Show or save default placement/sizing in ~/.config/media-cli/config.json (--reset to restore defaults)
+  move [opts]             Reposition/resize the open viewport immediately (add --save to persist as default)
+  save                    Capture the open viewport's current dragged/resized bounds and save as default
+  status                  Print current viewport state and window geometry
+  close                   Close the viewport window
+
 Environment variables:
   FAL_KEY                 Optional: use fal.ai FLUX.1 Schnell for 'draw' and 'photo --gen'
   PEXELS_API_KEY          Optional: enables Pexels in 'photo'
   UNSPLASH_ACCESS_KEY     Optional: enables Unsplash in 'photo'
   MEDIA_CACHE_DIR         Optional: override cache directory
+  MEDIA_VIEWPORT_PLACE    Optional: default viewport placement preset
+  MEDIA_VIEWPORT_SIZE     Optional: default viewport size (e.g. 30%x36%, 480x360)
+  MEDIA_VIEWPORT_RECT     Optional: default explicit viewport bounds (x,y,w,h)
 `;
 
-function emit(result: MediaResult, opts: { json?: boolean; show?: boolean; cols?: number }): void {
+interface EmitOpts {
+  json?: boolean;
+  show?: boolean;
+  cols?: number;
+  view?: boolean;
+  viewport?: Partial<ViewportConfig>;
+  title?: string;
+}
+
+function extractViewportOverrides(values: Record<string, string | boolean | undefined>, allowSizeFlag = false): Partial<ViewportConfig> {
+  const overrides: Partial<ViewportConfig> = {};
+  if (typeof values.place === "string") overrides.place = values.place;
+  if (typeof values["viewport-size"] === "string") overrides.size = values["viewport-size"];
+  else if (allowSizeFlag && typeof values.size === "string") overrides.size = values.size;
+  if (typeof values.rect === "string") overrides.rect = values.rect;
+  if (typeof values.margin === "string") overrides.margin = Number(values.margin);
+  if (typeof values.screen === "string") overrides.screen = Number(values.screen);
+  if (typeof values.opacity === "string") overrides.opacity = Number(values.opacity);
+  if (values["no-float"] === true) overrides.float = false;
+  else if (values.float === true) overrides.float = true;
+  return overrides;
+}
+
+const COMMON_VIEWPORT_OPTIONS = {
+  view: { type: "boolean", default: false },
+  open: { type: "boolean", default: false },
+  place: { type: "string" },
+  "viewport-size": { type: "string" },
+  rect: { type: "string" },
+  margin: { type: "string" },
+  screen: { type: "string" },
+  float: { type: "boolean" },
+  "no-float": { type: "boolean", default: false },
+  opacity: { type: "string" },
+} as const;
+
+async function emit(result: MediaResult, opts: EmitOpts): Promise<void> {
   if (opts.show) {
     showInTerminal(result.path, opts.cols ?? 60);
+  }
+  if (opts.view) {
+    await showInViewport(result.path, opts.viewport, opts.title);
   }
   if (opts.json) {
     console.log(JSON.stringify(result));
@@ -98,6 +167,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
       index: { type: "string", default: "0" },
       size: { type: "string", default: "landscape" },
       help: { type: "boolean", short: "h", default: false },
+      ...COMMON_VIEWPORT_OPTIONS,
     },
   });
 
@@ -111,14 +181,21 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
   const width = Number(values.width) || 1280;
   const index = Number(values.index) || 0;
   const size = (values.size ?? "landscape") as SizePreset;
-  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
+  const emitOpts: EmitOpts = {
+    json: !!values.json,
+    show: !!values.show,
+    cols: Number(values.cols) || 60,
+    view: !!(values.view || values.open),
+    viewport: extractViewportOverrides(values),
+    title: query,
+  };
 
   const key = cacheKey({ cmd: "photo", query, source, width, index, size });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
+      await emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -144,7 +221,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
     };
     writeCacheMeta(key, meta);
     const finalPath = copyIfRequested(cachePath, values.out);
-    emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
+    await emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
     return;
   }
 
@@ -196,7 +273,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
       };
       writeCacheMeta(key, meta);
       const finalPath = copyIfRequested(cachePath, values.out);
-      emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
+      await emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
       return;
     }
     throw new Error(`No photo found for "${query}". Try --gen to generate one via fal.ai.`);
@@ -220,7 +297,7 @@ async function cmdPhoto(rawArgs: string[]): Promise<void> {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
+  await emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 
 async function cmdDraw(rawArgs: string[]): Promise<void> {
@@ -241,6 +318,7 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
       provider: { type: "string", default: "auto" },
       seed: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
+      ...COMMON_VIEWPORT_OPTIONS,
     },
   });
 
@@ -261,14 +339,21 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
         : process.env.FAL_KEY
           ? "fal"
           : "pollinations";
-  const emitOpts = { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 };
+  const emitOpts: EmitOpts = {
+    json: !!values.json,
+    show: !!values.show,
+    cols: Number(values.cols) || 60,
+    view: !!(values.view || values.open),
+    viewport: extractViewportOverrides(values),
+    title: prompt,
+  };
 
   const key = cacheKey({ cmd: "draw", prompt, style, size, seed, provider });
   if (!values["no-cache"] && !values["url-only"]) {
     const cached = readCacheMeta(key);
     if (cached) {
       const finalPath = copyIfRequested(cached.path, values.out);
-      emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
+      await emit({ ...cached, path: finalPath, cached: true, ms: Date.now() - start }, emitOpts);
       return;
     }
   }
@@ -295,7 +380,7 @@ async function cmdDraw(rawArgs: string[]): Promise<void> {
   };
   writeCacheMeta(key, meta);
   const finalPath = copyIfRequested(cachePath, values.out);
-  emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
+  await emit({ ...meta, path: finalPath, cached: false, ms: Date.now() - start }, emitOpts);
 }
 
 async function cmdSvg(rawArgs: string[]): Promise<void> {
@@ -312,6 +397,7 @@ async function cmdSvg(rawArgs: string[]): Promise<void> {
       bg: { type: "string" },
       format: { type: "string", default: "png" },
       help: { type: "boolean", short: "h", default: false },
+      ...COMMON_VIEWPORT_OPTIONS,
     },
   });
 
@@ -328,7 +414,150 @@ async function cmdSvg(rawArgs: string[]): Promise<void> {
     background: values.bg,
     format: (values.format === "svg" ? "svg" : "png"),
   });
-  emit(result, { json: !!values.json, show: !!values.show, cols: Number(values.cols) || 60 });
+  await emit(result, {
+    json: !!values.json,
+    show: !!values.show,
+    cols: Number(values.cols) || 60,
+    view: !!(values.view || values.open),
+    viewport: extractViewportOverrides(values),
+  });
+}
+
+async function cmdView(rawArgs: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args: rawArgs,
+    allowPositionals: true,
+    options: {
+      size: { type: "string" },
+      title: { type: "string" },
+      json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+      ...COMMON_VIEWPORT_OPTIONS,
+    },
+  });
+
+  if (values.help || positionals.length === 0) {
+    console.log(HELP);
+    process.exit(positionals.length === 0 && !values.help ? 1 : 0);
+  }
+
+  const filePath = positionals[0];
+  const overrides = extractViewportOverrides(values, true);
+  const res = await showInViewport(filePath, overrides, values.title);
+  if (values.json) {
+    console.log(JSON.stringify(res));
+  } else {
+    console.log(res.path ?? filePath);
+  }
+}
+
+async function cmdViewport(rawArgs: string[]): Promise<void> {
+  const [action, ...rest] = rawArgs;
+  if (!action || action === "-h" || action === "--help") {
+    console.log(HELP);
+    process.exit(0);
+  }
+
+  const { values } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      place: { type: "string" },
+      size: { type: "string" },
+      "viewport-size": { type: "string" },
+      rect: { type: "string" },
+      margin: { type: "string" },
+      screen: { type: "string" },
+      float: { type: "boolean" },
+      "no-float": { type: "boolean", default: false },
+      opacity: { type: "string" },
+      reset: { type: "boolean", default: false },
+      save: { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  if (values.help) {
+    console.log(HELP);
+    process.exit(0);
+  }
+
+  if (action === "config") {
+    const patch = extractViewportOverrides(values, true);
+    const hasChanges = Object.keys(patch).length > 0 || values.reset;
+    const cfg = hasChanges
+      ? updateSavedViewportConfig(patch, { reset: values.reset })
+      : resolveViewportOptions();
+
+    if (values.json) {
+      console.log(JSON.stringify({ configPath: CONFIG_PATH, viewport: cfg }));
+    } else {
+      console.log(`Config (${CONFIG_PATH}):`);
+      console.log(JSON.stringify(cfg, null, 2));
+    }
+    return;
+  }
+
+  if (action === "move") {
+    const overrides = extractViewportOverrides(values, true);
+    const res = await moveViewport(overrides);
+    if (values.save) {
+      updateSavedViewportConfig(overrides);
+    }
+    if (values.json) {
+      console.log(JSON.stringify(res));
+    } else {
+      console.log(`Viewport moved to ${res.rect} (screen ${res.screen ?? 0})`);
+    }
+    return;
+  }
+
+  if (action === "save") {
+    const status = await getViewportStatus();
+    if (!status.open || !status.rect) {
+      throw new Error("Viewport is not open. Open an image with 'media view <file>' first, position it, then run 'media viewport save'.");
+    }
+    const saved = updateSavedViewportConfig({
+      rect: status.rect,
+      screen: status.screen,
+      float: status.float,
+      opacity: status.opacity,
+    });
+    if (values.json) {
+      console.log(JSON.stringify({ configPath: CONFIG_PATH, viewport: saved }));
+    } else {
+      console.log(`Saved current viewport bounds (${status.rect}, screen ${status.screen ?? 0}) to ${CONFIG_PATH}`);
+    }
+    return;
+  }
+
+  if (action === "status") {
+    const status = await getViewportStatus();
+    if (values.json) {
+      console.log(JSON.stringify(status));
+    } else if (!status.open) {
+      console.log("Viewport: closed");
+    } else {
+      console.log(
+        `Viewport: open (${status.rect}, screen ${status.screen ?? 0}, float=${status.float}, pid=${status.pid})\nImage: ${status.path ?? "(none)"}`
+      );
+    }
+    return;
+  }
+
+  if (action === "close") {
+    const res = await closeViewport();
+    if (values.json) {
+      console.log(JSON.stringify(res));
+    } else {
+      console.log("Viewport closed.");
+    }
+    return;
+  }
+
+  console.error(`Unknown viewport action: ${action}\nExpected: config | move | save | status | close`);
+  process.exit(1);
 }
 
 async function main(): Promise<void> {
@@ -344,6 +573,10 @@ async function main(): Promise<void> {
     await cmdDraw(rest);
   } else if (subcmd === "svg") {
     await cmdSvg(rest);
+  } else if (subcmd === "view") {
+    await cmdView(rest);
+  } else if (subcmd === "viewport") {
+    await cmdViewport(rest);
   } else {
     console.error(`Unknown command: ${subcmd}\nRun 'media --help' for usage.`);
     process.exit(1);

@@ -7,6 +7,7 @@ Fast, zero-dependency CLI (and agent skill) for supplying photos, drawings, and 
 - **`media photo <query>`** — Fast real-world photo retrieval via Wikipedia, Openverse, and Wikimedia Commons (no API keys required), plus optional Pexels, Unsplash, and `--gen` (free via Pollinations.ai, or fal.ai if `FAL_KEY` is set).
 - **`media draw <prompt>`** — Free sketch/lineart/watercolor/cartoon/diagram generation via Pollinations.ai (no API key required; automatically upgrades to fal.ai FLUX.1 Schnell if `FAL_KEY` is set).
 - **`media svg [file|-]`** — Instant local SVG → PNG rasterization via `rsvg-convert`.
+- **`media view <file>` / `--view`** — Native macOS floating, non-focus-stealing, reusable single-window viewport with placement presets (`top-right`, `bottom-right`, `right-half`, etc.), custom geometry (`--rect`), and persistent config (`media viewport config|move|save|status|close`).
 - **Built-in cache** — Caches by normalized parameter hash in `~/.cache/media-cli` (~1ms on repeat calls).
 
 ## Install
